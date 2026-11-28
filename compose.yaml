@@ -1,0 +1,16 @@
+services:
+  agentguard:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      AGENTGUARD_ADMIN_TOKEN: ${AGENTGUARD_ADMIN_TOKEN:?Set a random admin token of at least 24 characters}
+    networks:
+      - sandbox
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+networks:
+  sandbox:
+    internal: true

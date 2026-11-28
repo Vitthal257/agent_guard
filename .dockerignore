@@ -1,0 +1,9 @@
+.git
+.venv
+.agentguard
+.env
+**/__pycache__
+.pytest_cache
+*.pdf
+*:Zone.Identifier
+sandbox/outputs/*
