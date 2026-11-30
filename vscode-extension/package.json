@@ -1,0 +1,19 @@
+{
+  "name": "agentguard-control-room",
+  "displayName": "AgentGuard Control Room",
+  "description": "Run and inspect task-scoped agents through your local AgentGuard API.",
+  "version": "0.1.0",
+  "publisher": "agentguard-local",
+  "engines": {"vscode": "^1.90.0"},
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onCommand:agentguard.open", "onCommand:agentguard.connect"],
+  "capabilities": {"untrustedWorkspaces": {"supported": false}},
+  "contributes": {
+    "commands": [
+      {"command": "agentguard.open", "title": "AgentGuard: Open Control Room"},
+      {"command": "agentguard.connect", "title": "AgentGuard: Connect"}
+    ]
+  },
+  "scripts": {"prepare-ui": "node prepare.js", "check": "node --check extension.js && node --check prepare.js"}
+}

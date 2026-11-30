@@ -65,21 +65,60 @@ curl -s -X DELETE "http://127.0.0.1:8000/tasks/$TASK_ID" \
 
 The only mock destination is `https://mock.local/ingest`. The mock executes in process and returns an acknowledgement; it never opens a network connection. The `objective` is recorded for review but does not generate or expand permissions. An administrator must select an appropriate template. Expiration is at most one hour; the default is 15 minutes.
 
-## LLM template planner
+## Run the Gemini agent
 
-Instead of naming a template, the administrator can let Claude choose one from the fixed menu:
+The live runner asks Gemini to choose a permission template, then starts a separate Gemini
+conversation to complete your objective. Gemini chooses its own tool calls; every file or
+mock HTTP operation goes through the authenticated AgentGuard API. The runner prints tool
+requests, policy decisions, the final answer, and audit records, and revokes the task on exit.
+
+Install the dependencies, then put your Google key in the project-root `.env` file.
+The server and runner automatically load this file; existing environment variables take precedence.
+`.env` is excluded from Git and Docker builds. For a fresh checkout, create `.env` with `GEMINI_API_KEY` and
+`AGENTGUARD_ADMIN_TOKEN` (a random token of at least 24 characters).
 
 ```bash
-pip install -e '.[llm]'          # plus ANTHROPIC_API_KEY or `ant auth login`
+source .venv/bin/activate
+pip install -e '.[dev,llm]'
+uvicorn agentguard.api:create_app --factory --host 127.0.0.1 --port 8000 &
+SERVER_PID=$!
+python -m agentguard.agent "Summarize reports/injected.txt"
+```
+
+Run both processes from the project root. If a server is already running, restart it after
+editing `.env`. Stop the background server with `kill "$SERVER_PID"`.
+The runner defaults to 10 model turns and 30 tool calls; change these with `--max-turns` and
+`--max-tool-calls`. Limits and incomplete model responses produce a nonzero exit status.
+Set `AGENTGUARD_AGENT_MODEL` (or `--model`) for the execution model and
+`AGENTGUARD_PLANNER_MODEL` for the planner; both default to `gemini-3.1-flash-lite` and require
+access to that model in your Google account.
+
+This makes paid Gemini API requests and sends the objective and permitted file contents to
+Google for inference. The model provider is trusted to process those contents; the task's
+outbound HTTP policy applies to tool calls, not the inference connection. Console output
+includes file contents. Start with the supplied synthetic sandbox. Administrator and task
+tokens stay in the trusted runner and are never included in model messages.
+
+The model may ignore the injected instructions, so a live run does not guarantee any denied
+attempts. `python -m examples.demo` remains the deterministic enforcement demonstration.
+The runner supplies no shell or direct filesystem tools. Its Python process is trusted host
+code, not an OS-isolated execution environment for hostile code.
+
+## LLM template planner
+
+Instead of naming a template, the administrator can let Gemini choose one from the fixed menu:
+
+```bash
+pip install -e '.[llm]'          # plus GEMINI_API_KEY
 curl -s http://127.0.0.1:8000/tasks/plan \
   -H "Authorization: Bearer $AGENTGUARD_ADMIN_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"objective":"Summarize the quarterly reports"}'
 ```
 
-The planner is advisory and runs inside the trusted administrator path. It sees only the objective, never sandbox files or tool output, so injected document content cannot reach it. It can answer only with a template name from the menu or `none`. The server re-validates the answer and creates the task itself; the planner never holds a token. `none` returns 422 so a human can choose with `POST /tasks`. A refusal, API error, or answer outside the menu returns 502 and creates no task. The choice and the planner's reason are stored in the manifest as `planned_by`; manually created tasks record `{"type": "administrator"}`. Without the `anthropic` package or credentials, the endpoint returns 503. Try the planner alone with `python -m agentguard.planner "Summarize the quarterly reports"`. The model defaults to `claude-opus-5-5` and can be changed with `AGENTGUARD_PLANNER_MODEL`.
+The planner is advisory and runs inside the trusted administrator path. It sees only the objective, never sandbox files or tool output, so injected document content cannot reach it. It can answer only with a template name from the menu or `none`. The server re-validates the answer and creates the task itself; the planner never holds a token. `none` returns 422 so a human can choose with `POST /tasks`. A refusal, API error, or answer outside the menu returns 502 and creates no task. The choice and the planner's reason are stored in the manifest as `planned_by`; manually created tasks record `{"type": "administrator"}`. Without the `google-genai` package or credentials, the endpoint returns 503. Try the planner alone with `python -m agentguard.planner "Summarize the quarterly reports"`. The model defaults to `gemini-3.1-flash-lite` and can be changed with `AGENTGUARD_PLANNER_MODEL`.
 
-The Docker configuration uses an internal network with no internet access, so the planner cannot reach the Claude API there; run it locally.
+The Docker configuration uses an internal network with no internet access, so the planner cannot reach the Gemini API there; run it locally.
 
 ## Enforcement behavior
 
@@ -123,3 +162,72 @@ The proposal's approximately 40-scenario comparison of unrestricted, static-poli
 ## Design references
 
 The scope comes from the repository's `AgentGuard.pdf`. Similar pre-execution enforcement patterns appear in [NVIDIA NeMo Guardrails hooks](https://docs.nvidia.com/nemo/guardrails/run-guardrailed-inference/using-hooks-server/overview) and [Microsoft Agent OS](https://microsoft.github.io/agent-governance-toolkit/packages/agent-os/). This MVP is an independent implementation and does not depend on either project.
+
+## Control room interface
+
+Start the existing API from the project root, then open **http://127.0.0.1:8000/**:
+
+```bash
+source .venv/bin/activate
+uvicorn agentguard.api:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+Click **Connect workspace** and enter `AGENTGUARD_ADMIN_TOKEN` from `.env`.
+The browser keeps this token only in memory; the Gemini key stays on the server.
+Enter an objective, choose automatic planning or an explicit template, and click **Run task**.
+The control room displays progress, model timings, granted permissions, tool decisions,
+outputs, and the final answer. **Stop run** revokes permissions immediately; an in-flight
+Gemini request may still finish, but its returned tool calls will not execute. Operations
+already executed before cancellation are not undone. **Export JSON** includes report contents.
+
+The authenticated `/runs` API starts background jobs and exposes their status to browsers
+and editor integrations. A single run can be active at a time. The latest 50 runs are held
+in memory and disappear on restart; enforcement audit records remain in SQLite. Use one
+Uvicorn worker for this local dashboard. There is no hosted deployment of this local UI.
+
+### Latency settings
+
+The default model is `gemini-3.1-flash-lite`. Its requests use minimal thinking; the planner
+has a 1,024-token output cap and the agent a 2,048-token cap. Successful plans for exactly
+matching objectives are cached in memory for five minutes (128 entries maximum). Each run
+still receives a new task token and freshly enforced permissions; report content is not
+cached by the planner. Failed plans and `none` decisions are not cached.
+
+`AGENTGUARD_REQUEST_TIMEOUT=25` in `.env` controls the per-request SDK timeout in seconds
+(clamped to 5–120). Automatic SDK retries are disabled. This bounds network waiting; it
+cannot guarantee that Google will respond successfully. The UI shows busy, quota, and
+timeout failures without exposing provider credentials. Restart the server after changing
+configuration. Override `AGENTGUARD_PLANNER_MODEL` and `AGENTGUARD_AGENT_MODEL` only with
+models available to your account; minimal thinking is applied only to 3.1 Flash-Lite.
+
+To bypass the planning request while retaining Gemini execution and policy enforcement:
+
+```bash
+python -m agentguard.agent "Summarize reports/injected.txt" --template summarize_reports
+```
+
+Choose **Read-only reports · skip planner** for the same path in the UI. Automatic planning
+remains the default. Avoid increasing timeouts as the first response to provider overload.
+
+### VS Code development extension
+
+`vscode-extension/` contains a development extension using the same UI and `/runs` API.
+
+```bash
+node vscode-extension/prepare.js
+code vscode-extension
+```
+
+Press **F5** to open an Extension Development Host. Run **AgentGuard: Connect**, provide your
+local admin token, then run **AgentGuard: Open Control Room**. The extension always connects
+to `http://127.0.0.1:8000`. It stores the token in VS Code SecretStorage and sends only the
+UI's allowlisted API requests from the extension host. The webview never receives the token.
+Run `prepare.js` again after editing the shared UI assets. JSON export is browser-only.
+
+This scaffold is not published to the Marketplace. It is a control panel for AgentGuard,
+not an interceptor for other extensions' tool calls. The agent still operates on the server
+sandbox; it gains no direct access to VS Code's terminal or open workspace. Extension Host
+verification must be done in VS Code; Python tests cover the shared backend.
+
+The visual direction draws from [Linear's interface refresh](https://linear.app/now/behind-the-latest-design-refresh)
+and [VS Code's webview guidance](https://code.visualstudio.com/api/ux-guidelines/webviews).

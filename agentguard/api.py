@@ -1,24 +1,34 @@
 import hmac
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from agentguard.engine import Guard, TEMPLATES
 from agentguard.models import PlanRequest, Result, TaskRequest, ToolCall
-from agentguard.planner import PlannerFn, PlanningError, choose_template, claude_planner
+from agentguard.planner import PlannerFn, PlanningError, choose_template, gemini_planner
 from agentguard.store import Store
 
 
 def create_app(root: Path | None = None, db_path: Path | None = None, admin_token: str | None = None,
                planner: PlannerFn | None = None):
+    load_dotenv(Path.cwd() / ".env")
     admin_token = admin_token or os.environ.get("AGENTGUARD_ADMIN_TOKEN", "")
     if len(admin_token) < 24:
         raise RuntimeError("Set AGENTGUARD_ADMIN_TOKEN to a random secret of at least 24 characters")
     guard = Guard(root or Path(os.environ.get("AGENTGUARD_SANDBOX", "sandbox")),
                   Store(db_path or Path(os.environ.get("AGENTGUARD_DB", ".agentguard/state.db"))))
-    app = FastAPI(title="AgentGuard", version="0.1.0", description="Task-scoped permission firewall. HTTP execution is mocked.")
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            app.state.runs.shutdown()
+
+    app = FastAPI(title="AgentGuard", version="0.1.0", description="Task-scoped permission firewall. HTTP execution is mocked.", lifespan=lifespan)
     app.state.guard = guard
     bearer = HTTPBearer()
 
@@ -46,7 +56,7 @@ def create_app(root: Path | None = None, db_path: Path | None = None, admin_toke
         nonlocal planner
         if planner is None:
             try:
-                planner = claude_planner()
+                planner = gemini_planner()
             except Exception as error:  # SDK missing or no credentials configured
                 raise HTTPException(503, f"Planner unavailable: {type(error).__name__}") from error
         return planner
@@ -80,4 +90,7 @@ def create_app(root: Path | None = None, db_path: Path | None = None, admin_toke
         guard.store.revoke(task_id)
         return {"revoked": True}
 
+    from agentguard.console import install_console
+
+    install_console(app, admin, get_planner)
     return app

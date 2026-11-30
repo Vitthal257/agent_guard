@@ -2,8 +2,12 @@
 .venv
 .agentguard
 .env
+.env.*
+*.pem
+*.key
 **/__pycache__
 .pytest_cache
 *.pdf
 *:Zone.Identifier
 sandbox/outputs/*
+*.jpeg
