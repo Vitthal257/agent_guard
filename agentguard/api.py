@@ -6,11 +6,13 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from agentguard.engine import Guard, TEMPLATES
-from agentguard.models import Result, TaskRequest, ToolCall
+from agentguard.models import PlanRequest, Result, TaskRequest, ToolCall
+from agentguard.planner import PlannerFn, PlanningError, choose_template, claude_planner
 from agentguard.store import Store
 
 
-def create_app(root: Path | None = None, db_path: Path | None = None, admin_token: str | None = None):
+def create_app(root: Path | None = None, db_path: Path | None = None, admin_token: str | None = None,
+               planner: PlannerFn | None = None):
     admin_token = admin_token or os.environ.get("AGENTGUARD_ADMIN_TOKEN", "")
     if len(admin_token) < 24:
         raise RuntimeError("Set AGENTGUARD_ADMIN_TOKEN to a random secret of at least 24 characters")
@@ -39,6 +41,27 @@ def create_app(root: Path | None = None, db_path: Path | None = None, admin_toke
     @app.post("/tasks", status_code=201, dependencies=[Depends(admin)])
     def create_task(request: TaskRequest):
         return guard.create_task(request)
+
+    def get_planner():
+        nonlocal planner
+        if planner is None:
+            try:
+                planner = claude_planner()
+            except Exception as error:  # SDK missing or no credentials configured
+                raise HTTPException(503, f"Planner unavailable: {type(error).__name__}") from error
+        return planner
+
+    @app.post("/tasks/plan", status_code=201, dependencies=[Depends(admin)])
+    def plan_task(request: PlanRequest):
+        try:
+            plan = choose_template(request.objective, get_planner())
+        except PlanningError as error:
+            raise HTTPException(502, str(error)) from error
+        if plan.template == "none":
+            raise HTTPException(422, {"message": "No template fits; choose one manually with POST /tasks",
+                                      "reason": plan.reason})
+        task = TaskRequest(template=plan.template, **request.model_dump())
+        return guard.create_task(task, plan={"type": "llm", "template": plan.template, "reason": plan.reason})
 
     @app.post("/tasks/{task_id}/execute", response_model=Result, dependencies=[Depends(task_auth)])
     def execute(task_id: str, call: ToolCall):

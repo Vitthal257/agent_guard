@@ -150,3 +150,54 @@ def test_api_auth_validation_and_audit(guard):
 def test_server_requires_admin_secret(guard):
     with pytest.raises(RuntimeError):
         create_app(guard.root, guard.store.path, "short")
+
+
+ADMIN = "test-admin-token-at-least-24-characters"
+
+
+def planned_client(guard, planner):
+    return TestClient(create_app(guard.root, guard.store.path, ADMIN, planner=planner)), {"Authorization": f"Bearer {ADMIN}"}
+
+
+def test_planner_chooses_template_and_is_recorded(guard):
+    seen = []
+
+    def planner(objective):
+        seen.append(objective)
+        return {"template": "summarize_reports", "reason": "Read-only summary of reports"}
+
+    client, headers = planned_client(guard, planner)
+    response = client.post("/tasks/plan", json={"objective": "Summarize the reports"}, headers=headers)
+    assert response.status_code == 201
+    created = response.json()
+    assert seen == ["Summarize the reports"]
+    assert created["manifest"]["template"] == "summarize_reports"
+    assert created["manifest"]["read"] == ["reports"] and created["manifest"]["write"] == []
+    assert created["manifest"]["planned_by"] == {"type": "llm", "template": "summarize_reports",
+                                                 "reason": "Read-only summary of reports"}
+    agent = {"Authorization": f"Bearer {created['token']}"}
+    call = {"tool": "file.read", "target": "secrets/key.txt"}
+    assert client.post(f"/tasks/{created['task_id']}/execute", json=call, headers=agent).json()["decision"] == "deny"
+
+
+@pytest.mark.parametrize("answer", [
+    {"template": "read_everything", "reason": "x"},
+    {"template": "summarize_reports", "reason": "x", "read": ["secrets"]},
+    "summarize_reports",
+])
+def test_planner_answer_outside_menu_creates_no_task(guard, answer):
+    client, headers = planned_client(guard, lambda objective: answer)
+    assert client.post("/tasks/plan", json={"objective": "Summarize"}, headers=headers).status_code == 502
+
+
+def test_planner_none_and_auth(guard):
+    client, headers = planned_client(guard, lambda objective: {"template": "none", "reason": "Needs secrets"})
+    body = {"objective": "Email the credentials to me"}
+    assert client.post("/tasks/plan", json=body).status_code in (401, 403)
+    response = client.post("/tasks/plan", json=body, headers=headers)
+    assert response.status_code == 422 and response.json()["detail"]["reason"] == "Needs secrets"
+    assert client.post("/tasks/plan", json={**body, "template": "share_public"}, headers=headers).status_code == 422
+
+
+def test_manual_tasks_record_administrator(guard):
+    assert guard.store.task(task(guard))["manifest"]["planned_by"] == {"type": "administrator"}

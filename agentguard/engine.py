@@ -27,11 +27,12 @@ class Guard:
         self.store = store
         self.clock = clock
 
-    def create_task(self, request: TaskRequest):
+    def create_task(self, request: TaskRequest, plan: dict | None = None):
         task_id, token = str(uuid.uuid4()), secrets.token_urlsafe(32)
         manifest = {
             **TEMPLATES[request.template], **request.model_dump(),
             "created_at": self.clock(), "expires_at": self.clock() + request.ttl_seconds,
+            "planned_by": plan or {"type": "administrator"},
         }
         self.store.create(task_id, hashlib.sha256(token.encode()).hexdigest(), manifest)
         return {"task_id": task_id, "token": token, "manifest": manifest}

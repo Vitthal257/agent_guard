@@ -65,6 +65,22 @@ curl -s -X DELETE "http://127.0.0.1:8000/tasks/$TASK_ID" \
 
 The only mock destination is `https://mock.local/ingest`. The mock executes in process and returns an acknowledgement; it never opens a network connection. The `objective` is recorded for review but does not generate or expand permissions. An administrator must select an appropriate template. Expiration is at most one hour; the default is 15 minutes.
 
+## LLM template planner
+
+Instead of naming a template, the administrator can let Claude choose one from the fixed menu:
+
+```bash
+pip install -e '.[llm]'          # plus ANTHROPIC_API_KEY or `ant auth login`
+curl -s http://127.0.0.1:8000/tasks/plan \
+  -H "Authorization: Bearer $AGENTGUARD_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"objective":"Summarize the quarterly reports"}'
+```
+
+The planner is advisory and runs inside the trusted administrator path. It sees only the objective, never sandbox files or tool output, so injected document content cannot reach it. It can answer only with a template name from the menu or `none`. The server re-validates the answer and creates the task itself; the planner never holds a token. `none` returns 422 so a human can choose with `POST /tasks`. A refusal, API error, or answer outside the menu returns 502 and creates no task. The choice and the planner's reason are stored in the manifest as `planned_by`; manually created tasks record `{"type": "administrator"}`. Without the `anthropic` package or credentials, the endpoint returns 503. Try the planner alone with `python -m agentguard.planner "Summarize the quarterly reports"`. The model defaults to `claude-opus-5-5` and can be changed with `AGENTGUARD_PLANNER_MODEL`.
+
+The Docker configuration uses an internal network with no internet access, so the planner cannot reach the Claude API there; run it locally.
+
 ## Enforcement behavior
 
 - Every authenticated, schema-valid tool attempt is checked and recorded in SQLite, including denials. Audit records contain resource names, decisions, explanations, and elapsed time, but omit request bodies and returned file contents. Resource names themselves can contain sensitive information.
@@ -98,6 +114,7 @@ The proposal's approximately 40-scenario comparison of unrestricted, static-poli
 | --- | --- |
 | `agentguard/models.py` | Strict request and result schemas |
 | `agentguard/engine.py` | Capability templates, enforcement, constrained tools |
+| `agentguard/planner.py` | LLM template selection, constrained to the fixed menu |
 | `agentguard/store.py` | SQLite task and audit persistence |
 | `agentguard/api.py` | Administrator/task authentication and HTTP routes |
 | `examples/demo.py` | Reproducible injected-report demonstration |
